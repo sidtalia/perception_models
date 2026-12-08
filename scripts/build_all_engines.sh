@@ -16,7 +16,7 @@
 #   CLIPSEG_FILM_PROMPTS=9
 #   OPT_BATCH=16      NanoSAM decoder TRT opt batch
 #   MAX_BATCH=32      NanoSAM decoder TRT max batch (sam_max_boxes* <= this)
-#   USE_DLA=1         Build for Jetson DLA (+ GPU fallback). Default 1.
+#   USE_DLA=1         Build for Jetson DLA (+ GPU fallback). Default 0 (see README).
 #   USE_DLA_DYNAMIC=1 DLA flags on dynamic-shape NanoSAM engines too. Default 1.
 #   SKIP_CLIPSEG=1    skip CLIPSeg vision engine
 #   SKIP_NANOSAM=1    skip NanoSAM 512 encoder+decoder pair
@@ -38,7 +38,7 @@ ENC_OPT_BATCH="${ENC_OPT_BATCH:-${IMAGE_BATCH}}"
 ENC_MAX_BATCH="${ENC_MAX_BATCH:-${IMAGE_BATCH}}"
 OPT_BATCH="${OPT_BATCH:-16}"
 MAX_BATCH="${MAX_BATCH:-32}"
-USE_DLA="${USE_DLA:-1}"
+USE_DLA="${USE_DLA:-0}"
 USE_DLA_DYNAMIC="${USE_DLA_DYNAMIC:-1}"
 SKIP_CLIPSEG="${SKIP_CLIPSEG:-0}"
 SKIP_CLIPSEG_FILM="${SKIP_CLIPSEG_FILM:-0}"
@@ -137,7 +137,7 @@ echo "  segmentation.sam_image_size:        512"
 echo "  yolo_world.model:                   ${DATA}/yolov8s-world_stashed.pt  # if exported"
 echo ""
 echo "Note: rebuild engines on this device. If TRT exposes DLA, unsupported layers"
-echo "use GPU via --allowGPUFallback. Force GPU: USE_DLA=0 bash .../build_all_engines.sh"
+echo "use GPU via --allowGPUFallback. GPU is the default. DLA (not recommended): USE_DLA=1"
 echo ""
 echo "Optional benches:"
 echo "  python3 ${HOUND_SCRIPTS}/bench_clipseg.py --trt-engine ${VISION_ENGINE}"

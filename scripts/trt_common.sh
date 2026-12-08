@@ -4,7 +4,7 @@
 #   source "$(cd "$(dirname "$0")" && pwd)/trt_common.sh"
 #
 # Env:
-#   USE_DLA=1|0     Prefer Jetson DLA (default 1). Layers that cannot run on DLA
+#   USE_DLA=1|0     Prefer Jetson DLA (default 0; DLA is slower here, see README). Layers that cannot run on DLA
 #                   fall back to GPU when --allowGPUFallback is set.
 #                   If TensorRT reports num_DLA_cores==0 (e.g. JetPack 7.2 /
 #                   L4T R39.2 SBSA stack), DLA is skipped automatically.
@@ -44,7 +44,7 @@ PY
 configure_trt_dla_flags() {
   local kind="${1:-static}"
   TRT_DLA_FLAGS=()
-  local use_dla="${USE_DLA:-1}"
+  local use_dla="${USE_DLA:-0}"
   if [[ "${use_dla}" != "1" ]]; then
     echo "[trt] GPU only (USE_DLA=${use_dla})"
     return 0

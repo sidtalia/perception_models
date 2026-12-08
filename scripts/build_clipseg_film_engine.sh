@@ -2,7 +2,7 @@
 # Build CLIPSeg FiLM decoder TensorRT engine (FP16, DLA by default).
 #   bash scripts/build_clipseg_film_engine.sh [data_dir] [model] [res] [batch] [num_prompts]
 #
-# Env: USE_DLA=1 (default), DLA_CORE=0|1 — see trt_common.sh
+# Env: USE_DLA=0 (default) or 1, DLA_CORE=0|1 — see trt_common.sh
 set -euo pipefail
 
 HOUND_SCRIPTS="$(cd "$(dirname "$0")" && pwd)"
