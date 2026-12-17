@@ -1,0 +1,39 @@
+# Dora dataflow: YOLOE-26 node on camera_frame inputs (soft maps + instance masks).
+#
+#   camera sources ──image_*──► yoloe ──masks / soft_maps──► consumers
+#   prompt sender  ──prompt───► yoloe
+#
+# Placeholders: __SOURCE_PY__ (camera_frame source), __YOLOE_PY__, __SINK_PY__ (consumer; may also send prompts)
+
+nodes:
+  - id: cameras
+    path: __SOURCE_PY__
+    inputs:
+      tick: dora/timer/millis/100
+    outputs:
+      - image_front
+      - image_left
+      - image_right
+
+  - id: yoloe
+    path: __YOLOE_PY__
+    inputs:
+      image_front: cameras/image_front
+      image_left: cameras/image_left
+      image_right: cameras/image_right
+      prompt: sink/prompt
+    outputs:
+      - masks
+      - soft_maps
+
+  - id: sink
+    path: __SINK_PY__
+    inputs:
+      masks:
+        source: yoloe/masks
+        queue_size: 64
+      soft_maps:
+        source: yoloe/soft_maps
+        queue_size: 64
+    outputs:
+      - prompt
