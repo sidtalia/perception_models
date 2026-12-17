@@ -203,6 +203,35 @@ def encode_seg_masks(
     )
 
 
+def encode_soft_maps(
+    *,
+    stamp: float,
+    channels: list[str],
+    prompt_version: int,
+    cameras: list[dict[str, Any]],
+) -> pa.StructArray:
+    """Build the ``soft_maps`` output message (per-pixel prompt probabilities for mapping).
+
+    The maps are at a lower resolution than the camera image. Each camera carries the
+    pinhole intrinsics of that grid, so a consumer projects a cell like a pixel of a
+    smaller camera (images are rectified).
+
+    Args:
+        stamp: stamp of the leader camera frame (seconds, as received).
+        channels: prompt text of every map channel, in channel order.
+        prompt_version: increments on every prompt update.
+        cameras: one dict per camera::
+
+            {"name": str, "stamp": float, "height": int, "width": int,
+             "maps": float16 [C,H,W] in 0..1, "K": float64 [3,3] intrinsics of the H x W grid,
+             optional "extrinsics": [x,y,z,qw,qx,qy,qz] camera pose in world, as in camera_frame}
+    """
+    return encode(
+        "soft_maps",
+        {"stamp": float(stamp), "channels": list(channels), "prompt_version": int(prompt_version), "cameras": cameras},
+    )
+
+
 def encode_detections(
     *,
     stamp: float,
