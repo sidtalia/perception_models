@@ -1,0 +1,23 @@
+# Latency run: bag source (packed rgb batches) -> dora_yoloe -> timing sink. Placeholders: __SOURCE_PY__ __YOLOE_PY__ __SINK_PY__
+nodes:
+  - id: rgb_source
+    path: __SOURCE_PY__
+    inputs:
+      tick: dora/timer/millis/5
+    outputs:
+      - rgb
+  - id: yoloe
+    path: __YOLOE_PY__
+    inputs:
+      rgb:
+        source: rgb_source/rgb
+        queue_size: 512
+    outputs:
+      - masks
+      - soft_maps
+  - id: sink
+    path: __SINK_PY__
+    inputs:
+      masks:
+        source: yoloe/masks
+        queue_size: 512
