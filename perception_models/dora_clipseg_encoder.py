@@ -26,6 +26,7 @@ import torch
 
 from dora import Node
 
+from perception_models.utils import append_timing
 from perception_models.clipseg.shared import (
     ClipSegParts,
     load_seg_config,
@@ -53,7 +54,10 @@ class ClipSegEncoderNode:
 
         self.cfg = cfg
         self.dora = Node()
-        self.profile = os.environ.get("PROFILE", "0") == "1"
+        self.profile = (
+            os.environ.get("PROFILE", "0") == "1" or bool(cfg.get("profile", False))
+        )
+        self.timing_log = str(cfg.get("timing_log", "") or "")
 
         layout = prompt_layout_from_config(cfg)
         trt_engine_path = str(cfg.get("clipseg_vision_engine", "") or "").strip()
@@ -121,7 +125,9 @@ class ClipSegEncoderNode:
         hs = trt_encode_hs(self.trt_enc, pix)
         if self.profile:
             torch.cuda.synchronize()
-            print(f"CLIPSeg encode time: {(time.perf_counter() - t0) * 1000.0} ms", flush=True)
+            encode_ms = (time.perf_counter() - t0) * 1000.0
+            print(f"CLIPSeg encode time: {encode_ms:.1f} ms", flush=True)
+            append_timing(self.timing_log, "clipseg_encode", encode_ms)
         if hs.dim() == 3:
             hs = hs.unsqueeze(0)
 

@@ -60,11 +60,7 @@ configure_trt_dla_flags dynamic
 
 # --skipInference: avoid trtexec's post-build smoke test fighting profile shapes;
 # the engine file is what we need. Re-run without it later to benchmark if desired.
-"${TRTEXEC}" \
-  --onnx="$ONNX" \
-  --saveEngine="$ENGINE" \
-  --fp16 \
-  "${TRT_DLA_FLAGS[@]}" \
+run_trtexec "$ONNX" "$ENGINE" \
   --skipInference \
   --minShapes="$MIN_SHAPES" \
   --optShapes="$OPT_SHAPES" \

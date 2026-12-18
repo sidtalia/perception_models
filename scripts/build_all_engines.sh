@@ -96,8 +96,14 @@ if [[ "${SKIP_NANOSAM}" != "1" ]]; then
   # Pair writes static 512 ONNX/engine + decoder; then patch encoder to dyn batch.
   DLA_CORE=0 bash "${HOUND_SCRIPTS}/build_nanosam_512_pair.sh" \
     "${DATA}" "${OPT_BATCH}" "${MAX_BATCH}"
-  echo ">>> [3b] NanoSAM encoder dynamic batch (DLA 0)"
-  DLA_CORE=0 bash "${HOUND_SCRIPTS}/build_nanosam_image_encoder_batched.sh" \
+  echo ">>> [3b] NanoSAM encoder batch (DLA 0)"
+  # DLA drops every layer when min/opt/max differ. The 3-cam path is one batch.
+  ENC_MIN_BATCH=1
+  if [[ "${USE_DLA}" == "1" ]]; then
+    ENC_MIN_BATCH="${ENC_OPT_BATCH}"
+    ENC_MAX_BATCH="${ENC_OPT_BATCH}"
+  fi
+  MIN_BATCH="${ENC_MIN_BATCH}" DLA_CORE=0 bash "${HOUND_SCRIPTS}/build_nanosam_image_encoder_batched.sh" \
     "${DATA}" "512" "${ENC_OPT_BATCH}" "${ENC_MAX_BATCH}"
   DEC_ONNX="${DATA}/mobile_sam_mask_decoder_batched_512.onnx"
   if [[ -f "${DEC_ONNX}" ]]; then

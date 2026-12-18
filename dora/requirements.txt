@@ -12,7 +12,8 @@
 
 dora-rs-cli>=0.3.0
 dora-rs>=0.3.0
-pyarrow
+# pyarrow 20+ wheels need NumPy 2; the robot image's cv_bridge is built against NumPy 1.26
+pyarrow==19.0.1
 # pyarrow type inference imports dateutil per scalar; missing = ~30x slower encodes
 python-dateutil
 # YOLO-World detector (object_source: yolo_world). Install with torch pinned to the env's build, e.g.

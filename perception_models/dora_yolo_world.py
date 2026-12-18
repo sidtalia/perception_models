@@ -41,6 +41,7 @@ from perception_models.dora_io import (
     parse_prompts,
 )
 from perception_models.prompt_bank import PromptBank
+from perception_models.utils import append_timing
 from perception_models.yolo_world.shared import YoloWorldParts, load_yolo_config, prompt_layout_from_config
 
 
@@ -51,6 +52,7 @@ class YoloWorldNode:
         self.cfg = cfg
         self.dora = Node()
         self.profile = bool(cfg.get("profile", False))
+        self.timing_log = str(cfg.get("timing_log", "") or "")
         self.batch_n = max(1, int(cfg.get("clipseg_batch_n", cfg.get("batch_n", 1))))
 
         layout = prompt_layout_from_config(cfg)
@@ -110,6 +112,7 @@ class YoloWorldNode:
         dets = self.parts.detect_batch(rgbs, snap) if snap is not None else [None] * len(rgbs)
         if self.profile:
             self._prof.append((time.perf_counter() - t0) * 1e3)
+            append_timing(self.timing_log, "yolo_detect", self._prof[-1])
             if len(self._prof) >= 30:
                 self.log(f"[timing] yolo detect {np.mean(self._prof):.1f} ms/batch (n={len(self._prof)})")
                 self._prof.clear()

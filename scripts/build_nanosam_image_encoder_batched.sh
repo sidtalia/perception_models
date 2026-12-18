@@ -63,18 +63,17 @@ onnx.save(m, dst)
 print("wrote", dst)
 EOF
 
-echo "=== 2) Build TensorRT engine (FP16, batch 1..${MAX_BATCH}, opt=${OPT_BATCH}) ==="
+# DLA refuses a profile whose min, opt, and max differ. MIN_BATCH=MAX_BATCH
+# keeps the ResNet on DLA; the default 1 still builds the GPU dynamic engine.
+MIN_BATCH="${MIN_BATCH:-1}"
+echo "=== 2) Build TensorRT engine (FP16, batch ${MIN_BATCH}..${MAX_BATCH}, opt=${OPT_BATCH}) ==="
 # shellcheck source=trt_common.sh
 source "${HOUND_SCRIPTS}/trt_common.sh"
 resolve_trtexec
 configure_trt_dla_flags dynamic
 
-"${TRTEXEC}" \
-  --onnx="${DST_ONNX}" \
-  --saveEngine="${DST_ENGINE}" \
-  --fp16 \
-  "${TRT_DLA_FLAGS[@]}" \
-  --minShapes="image:1x3x${SIZE}x${SIZE}" \
+run_trtexec "${DST_ONNX}" "${DST_ENGINE}" \
+  --minShapes="image:${MIN_BATCH}x3x${SIZE}x${SIZE}" \
   --optShapes="image:${OPT_BATCH}x3x${SIZE}x${SIZE}" \
   --maxShapes="image:${MAX_BATCH}x3x${SIZE}x${SIZE}" \
   --skipInference

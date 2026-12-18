@@ -73,5 +73,129 @@ configure_trt_dla_flags() {
     core=0
   fi
   echo "[trt] DLA core ${core}/${TRT_NUM_DLA_CORES} + allowGPUFallback (${kind} engine)"
-  TRT_DLA_FLAGS=(--useDLACore="${core}" --allowGPUFallback)
+  TRT_DLA_FLAGS=(--useDLACore="${core}" --allowGPUFallback --adjustForDLA)
+}
+
+# TensorRT 11 dropped --fp16. Engines are strongly typed, so DLA needs an FP16 ONNX.
+configure_trt_precision_flags() {
+  TRT_PREC_FLAGS=(--fp16)
+  if ! "${TRTEXEC}" --help 2>&1 | grep -q -- '--fp16'; then
+    TRT_PREC_FLAGS=()
+    echo "[trt] no --fp16 in this trtexec; building a strongly typed FP16 ONNX"
+  fi
+}
+
+_onnx_fp16() {
+  python3 - "$1" "$2" <<'PY'
+import sys
+import onnx
+from onnx import TensorProto, helper
+from onnxconverter_common import float16
+
+model = float16.convert_float_to_float16(onnx.load(sys.argv[1]), keep_io_types=False)
+graph = model.graph
+init_names = {item.name for item in graph.initializer}
+# Keep the original input/output names. The fp16 body hangs off a cast.
+for value in list(graph.output):
+    if value.type.tensor_type.elem_type != TensorProto.FLOAT16:
+        continue
+    name = value.name
+    internal = name + "_fp16"
+    for node in graph.node:
+        for index, out in enumerate(node.output):
+            if out == name:
+                node.output[index] = internal
+    value.type.tensor_type.elem_type = TensorProto.FLOAT
+    graph.node.append(helper.make_node("Cast", [internal], [name], to=TensorProto.FLOAT))
+input_casts = []
+for value in list(graph.input):
+    if value.name in init_names:
+        continue
+    if value.type.tensor_type.elem_type != TensorProto.FLOAT16:
+        continue
+    name = value.name
+    internal = name + "_fp16"
+    for node in graph.node:
+        for index, inp in enumerate(node.input):
+            if inp == name:
+                node.input[index] = internal
+    value.type.tensor_type.elem_type = TensorProto.FLOAT
+    input_casts.append(helper.make_node("Cast", [name], [internal], to=TensorProto.FLOAT16))
+for node in reversed(input_casts):
+    graph.node.insert(0, node)
+# The converter leaves an explicit Cast-to-float in front of some convs
+# while flipping the weights to fp16. Point those casts at fp16.
+init_dtype = {item.name: item.data_type for item in graph.initializer}
+users = {}
+for node in graph.node:
+    for name in node.input:
+        users.setdefault(name, []).append(node)
+for node in graph.node:
+    if node.op_type != "Cast":
+        continue
+    attr = next((item for item in node.attribute if item.name == "to"), None)
+    if attr is None or attr.i != TensorProto.FLOAT:
+        continue
+    fed = users.get(node.output[0], [])
+    if fed and all(
+        any(init_dtype.get(name) == TensorProto.FLOAT16 for name in user.input)
+        for user in fed
+    ):
+        attr.i = TensorProto.FLOAT16
+# Bool/float masks stay float32 while their math partner was converted to fp16.
+try:
+    inferred = onnx.shape_inference.infer_shapes(model)
+except Exception as exc:
+    print("[trt] shape inference skipped:", exc)
+else:
+    typed = {}
+    ig = inferred.graph
+    for value in list(ig.input) + list(ig.value_info) + list(ig.output):
+        typed[value.name] = value.type.tensor_type.elem_type
+    for item in ig.initializer:
+        typed[item.name] = item.data_type
+    users = {}
+    for node in graph.node:
+        for name in node.input:
+            users.setdefault(name, []).append(node)
+    for node in graph.node:
+        if node.op_type != "Cast" or not node.output:
+            continue
+        attr = next((item for item in node.attribute if item.name == "to"), None)
+        if attr is None or attr.i != TensorProto.FLOAT:
+            continue
+        fed = users.get(node.output[0], [])
+        if not fed:
+            continue
+        def _partner_half(user, cast_out=node.output[0]):
+            others = [typed.get(name) for name in user.input if name and name != cast_out]
+            return TensorProto.FLOAT16 in others and TensorProto.FLOAT not in others
+        if all(_partner_half(user) for user in fed):
+            attr.i = TensorProto.FLOAT16
+onnx.save(model, sys.argv[2])
+print("[trt] wrote", sys.argv[2], "fp16 body, fp32 io")
+PY
+}
+
+# run_trtexec <onnx> <engine> [extra trtexec args...]
+# configure_trt_dla_flags must already have run.
+run_trtexec() {
+  local onnx="$1" engine="$2"
+  shift 2
+  configure_trt_precision_flags
+  local use="${onnx}"
+  if [[ ${#TRT_PREC_FLAGS[@]} -eq 0 ]]; then
+    use="${onnx%.onnx}.fp16.onnx"
+    _onnx_fp16 "${onnx}" "${use}"
+  fi
+  if "${TRTEXEC}" --onnx="${use}" --saveEngine="${engine}" \
+      "${TRT_PREC_FLAGS[@]}" "${TRT_DLA_FLAGS[@]}" "$@"; then
+    return 0
+  fi
+  if [[ ${#TRT_DLA_FLAGS[@]} -eq 0 ]]; then
+    return 1
+  fi
+  echo "[trt] DLA build failed; retrying GPU-only"
+  TRT_DLA_FLAGS=()
+  "${TRTEXEC}" --onnx="${use}" --saveEngine="${engine}" "${TRT_PREC_FLAGS[@]}" "$@"
 }

@@ -11,7 +11,8 @@ echo "[perception_models] install_deps from ${ROOT}"
 
 python3 -m pip install --upgrade pip
 # Dora node API + CLI (provides `dora` binary)
-python3 -m pip install 'dora-rs-cli>=0.3.0' 'dora-rs>=0.3.0' pyarrow
+# pyarrow 20+ wheels require NumPy 2; this image's cv_bridge is built against NumPy 1.26.
+python3 -m pip install 'dora-rs-cli>=0.3.0' 'dora-rs>=0.3.0' 'pyarrow==19.0.1'
 
 # Model stacks (torch / CUDA usually preinstalled on Jetson images)
 python3 -m pip install 'transformers>=4.36' ultralytics

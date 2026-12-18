@@ -86,8 +86,10 @@ class NanoSamEncoder:
 
     def warmup(self):
         dummy = np.zeros((480, 640, 3), dtype=np.uint8)
-        _ = self.encode_batch([dummy])
-        if self.engine_batch is None or self.engine_batch >= 3:
+        # Fixed-batch engines (DLA needs min=opt=max) cannot accept N=1.
+        n = self.engine_batch or 1
+        _ = self.encode_batch([dummy] * n)
+        if self.engine_batch is None:
             _ = self.encode_batch([dummy, dummy, dummy])
             self._info("NanoSAM encoder warmup complete (N=1 + N=3)")
         else:

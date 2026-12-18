@@ -32,12 +32,7 @@ echo "=== 2) Build TensorRT engine (FP16) ==="
 resolve_trtexec
 configure_trt_dla_flags static
 
-"${TRTEXEC}" \
-  --onnx="${ONNX}" \
-  --saveEngine="${ENGINE}" \
-  --fp16 \
-  "${TRT_DLA_FLAGS[@]}" \
-  --skipInference
+run_trtexec "${ONNX}" "${ENGINE}" --skipInference
 
 echo "=== Done ==="
 echo "ONNX:   ${ONNX}"
