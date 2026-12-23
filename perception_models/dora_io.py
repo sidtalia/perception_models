@@ -232,6 +232,35 @@ def encode_soft_maps(
     )
 
 
+def encode_mask_bits(
+    *,
+    stamp: float,
+    channels: list[str],
+    prompt_version: int,
+    cameras: list[dict[str, Any]],
+) -> pa.StructArray:
+    """Build the ``mask_bits`` output message (instance masks of up to 64 prompts, one bit each, for mapping).
+
+    Same grid and intrinsics as ``soft_maps``. Bit c of a pixel is set when a kept instance of ``channels[c]``
+    covers the pixel (score >= the node's instance threshold, box NMS, mask logit > 0 inside the box).
+
+    Args:
+        stamp: stamp of the leader camera frame (seconds, as received).
+        channels: prompt text of every bit, in bit order (at most 64).
+        prompt_version: increments on every prompt update.
+        cameras: one dict per camera::
+
+            {"name": str, "stamp": float, "height": int, "width": int,
+             "bits": uint64 [H,W], "K": float64 [3,3] intrinsics of the H x W grid}
+    """
+    if len(channels) > 64:
+        raise ValueError(f"mask_bits holds at most 64 channels, got {len(channels)}")
+    return encode(
+        "mask_bits",
+        {"stamp": float(stamp), "channels": list(channels), "prompt_version": int(prompt_version), "cameras": cameras},
+    )
+
+
 def encode_detections(
     *,
     stamp: float,

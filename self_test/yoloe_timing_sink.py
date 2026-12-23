@@ -12,7 +12,7 @@ rows = []
 for ev in Node():
     if ev is None or ev.get("type") == "STOP":
         break
-    if ev.get("type") == "INPUT" and ev["id"] == "masks":
+    if ev.get("type") == "INPUT" and ev["id"] in ("masks", "mask_bits"):  # the first output of the run (same metadata)
         m = ev["metadata"]
         rows.append([float(m[k]) for k in keys])
 a = np.array(rows[cfg["sink_warmup"]:])

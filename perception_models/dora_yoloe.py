@@ -24,8 +24,19 @@ Outputs:
 * ``soft_maps``: ``soft_maps`` message (``dora_io.encode_soft_maps``), float16 ``[C,H,W]`` per camera at
   the decoder grid (stride 4, letterbox padding cut off), each camera with its own grid intrinsics ``K``.
 
+* ``mask_bits``: ``mask_bits`` message (``dora_io.encode_mask_bits``), the instance masks of the first 64
+  prompts on the soft-map grid, one uint64 per pixel (bit c = prompt c). Same instance rule as ``masks``
+  (score >= ``inst_conf``, box NMS ``inst_iou``, mask logit > 0 inside the box), same grid and ``K`` as
+  ``soft_maps``. Sent only when listed in ``outputs``.
+
 Config keys: ``prompts, soft_k, yoloe_weights, yoloe_soft_decoder, yoloe_trt_encoder, yoloe_batch_n,
-camera_inputs, soft_channels, instance_prompts, inst_conf, inst_iou``.
+camera_inputs, soft_channels, instance_prompts, inst_conf, inst_conf_by_prompt, inst_iou, outputs`` (default
+``["masks", "soft_maps"]``; any of ``masks, soft_maps, mask_bits``; outputs not listed are neither computed nor sent).
+
+``inst_conf_by_prompt``: per-prompt instance score thresholds (for ``masks`` and ``mask_bits``), a mapping
+``{prompt: threshold}`` or the path of a TSV file with ``prompt<TAB>threshold`` lines (as written by the RLG
+``mask64_search.py tune`` step). Prompts not listed use ``inst_conf``. A prompt update message body may carry the
+same mapping under ``inst_conf_by_prompt``; it is merged into the current one.
 """
 
 from __future__ import annotations
@@ -44,6 +55,7 @@ from perception_models.dora_io import (
     WireError,
     decode,
     decode_camera_frame,
+    encode_mask_bits,
     encode_seg_masks,
     encode_soft_maps,
     is_camera_input,
@@ -75,6 +87,50 @@ def grid_intrinsics(K: np.ndarray, lb: tuple[float, int, int], crop: tuple[int, 
     return g
 
 
+MAX_BITS = 64  # mask_bits: one uint64 per pixel
+
+
+def grid_bits(keep, box, coef, proto, crop) -> torch.Tensor:
+    """Instance masks on the decoder grid as bits. ``keep`` = [(prompt_idx, anchor_idx)] with prompt_idx < 64,
+    ``box`` [k,n,4] (letterbox px, xyxy), ``coef`` [k,n,32], ``proto`` [32,h,w] of one image, ``crop`` = (r0, r1, c0, c1)
+    -> int64 [r1-r0, c1-c0], bit p set where a kept instance of prompt p covers the cell (mask logit > 0 and the cell
+    centre inside the box, as SoftDecoder). Bit 63 makes the value negative as int64; read it as uint64."""
+    r0, r1, c0, c1 = crop
+    ph, pw = proto.shape[1:]
+    if not keep:
+        return torch.zeros((r1 - r0, c1 - c0), dtype=torch.int64, device=proto.device)
+    pi = torch.as_tensor([p for p, _ in keep], device=proto.device)
+    ii = torch.as_tensor([i for _, i in keep], device=proto.device)
+    logit = torch.einsum("mc,chw->mhw", coef[pi, ii].float(), proto.float())
+    b = box[pi, ii].float()
+    ys = (torch.arange(ph, device=proto.device, dtype=torch.float32) + 0.5) * STRIDE
+    xs = (torch.arange(pw, device=proto.device, dtype=torch.float32) + 0.5) * STRIDE
+    inside = (ys[None, :, None] >= b[:, 1, None, None]) & (ys[None, :, None] < b[:, 3, None, None]) \
+        & (xs[None, None, :] >= b[:, 0, None, None]) & (xs[None, None, :] < b[:, 2, None, None])
+    m = ((logit > 0) & inside).int()
+    per_prompt = torch.zeros((MAX_BITS, ph, pw), dtype=torch.int32, device=proto.device).index_add_(0, pi, m) > 0
+    # distinct powers of two: the sum is the OR (bit 63 = -2**63 in int64, no overflow)
+    weights = torch.bitwise_left_shift(torch.ones(MAX_BITS, dtype=torch.int64, device=proto.device),
+                                       torch.arange(MAX_BITS, device=proto.device))
+    bits = (per_prompt.long() * weights[:, None, None]).sum(0)
+    return bits[r0:r1, c0:c1]
+
+
+def load_conf_by_prompt(v) -> dict[str, float]:
+    """None -> {}; mapping -> {prompt: float}; str -> TSV file path with ``prompt<TAB>threshold`` lines."""
+    if v is None:
+        return {}
+    if isinstance(v, Mapping):
+        return {str(k): float(t) for k, t in v.items()}
+    out = {}
+    with open(str(v)) as fh:
+        for line in fh:
+            if line.strip():
+                p, t = line.rstrip("\n").split("\t")
+                out[p] = float(t)
+    return out
+
+
 def _log(msg: str) -> None:
     print(f"[dora_yoloe] {msg}", flush=True)
 
@@ -87,6 +143,11 @@ class YoloeNode:
         self.k = int(cfg["soft_k"])
         self.batch_n = int(cfg.get("yoloe_batch_n", 3))
         self.conf, self.iou = float(cfg.get("inst_conf", 0.25)), float(cfg.get("inst_iou", 0.7))
+        self.conf_by = load_conf_by_prompt(cfg.get("inst_conf_by_prompt"))
+        self.send = set(cfg.get("outputs") or ["masks", "soft_maps"])
+        bad = self.send - {"masks", "soft_maps", "mask_bits"}
+        if bad:
+            raise ValueError(f"unknown outputs {sorted(bad)}")
         self.camera_inputs = [str(c) for c in (cfg.get("camera_inputs") or []) if str(c)]
         self._sync = LatestFrameSync(self.camera_inputs) if self.camera_inputs else None
 
@@ -110,6 +171,8 @@ class YoloeNode:
         self.dora = Node()
         self._warned_k = False
         _log(f"up: k={self.k} batch_n={self.batch_n} cameras={self.camera_inputs or 'auto (image*/cam_*)'}")
+        if self.conf_by:
+            _log(f"per-prompt thresholds for {len(self.conf_by)} prompts; others {self.conf}")
 
     # -------------------------------------------------------------- prompts
     def _embed(self, prompts) -> torch.Tensor:
@@ -146,6 +209,8 @@ class YoloeNode:
                 _, body = decode(value)
                 if isinstance(body, Mapping):
                     soft, inst = body.get("soft_channels"), body.get("instance_prompts")
+                    if body.get("inst_conf_by_prompt") is not None:
+                        self.conf_by = {**self.conf_by, **load_conf_by_prompt(body["inst_conf_by_prompt"])}
             if not prompts:
                 return
             self._select(prompts, soft, inst)
@@ -183,57 +248,81 @@ class YoloeNode:
             torch.cuda.synchronize()  # so the stage times below are honest (the copies below would wait for the GPU anyway)
             t_dec = time.perf_counter()
 
-            sidx = torch.as_tensor(soft_idx, device=soft.device)
-            maps = soft[:, sidx][:, :, r0:r1, c0:c1].half().cpu().numpy()  # [B,C,h,w]
+            want_soft, want_masks, want_bits = "soft_maps" in self.send, "masks" in self.send, "mask_bits" in self.send
+            if want_soft:
+                sidx = torch.as_tensor(soft_idx, device=soft.device)
+                maps = soft[:, sidx][:, :, r0:r1, c0:c1].half().cpu().numpy()  # [B,C,h,w]
             box_np, score_np = box.cpu().numpy(), score.cpu().numpy()
             t_d2h = time.perf_counter()
 
-            cams_masks, cams_soft = [], []
+            n_bits = min(MAX_BITS, len(snap.prompts))
+            conf = [self.conf_by.get(p, self.conf) for p in snap.prompts]
+            cams_masks, cams_soft, cams_bits = [], [], []
             for b, f in enumerate(frames):
-                keep = [(pi, i) for pi in inst_idx for i in select(box_np[b, pi], score_np[b, pi], self.conf, self.iou)]
-                keep.sort(key=lambda t: -score_np[b, t[0], t[1]])
-                n = len(keep)
-                if n:
-                    pi_t = torch.as_tensor([t[0] for t in keep], device=box.device)
-                    i_t = torch.as_tensor([t[1] for t in keep], device=box.device)
-                    m = full_res_masks(coef[b][pi_t, i_t], box[b][pi_t, i_t], proto[b], (H, W), lb, STRIDE)
-                    m = m.to(torch.uint8).cpu().numpy()
-                else:
-                    m = np.zeros((0, H, W), np.uint8)
-                bx = np.array([box_np[b, p, i] for p, i in keep], np.float32).reshape(n, 4)
-                bx = (bx - np.array([left, top, left, top], np.float32)) / s
-                bx = np.clip(bx, 0, [W, H, W, H]).astype(np.float32)
-                cams_masks.append(
-                    {
-                        "name": str(f["name"]),
-                        "stamp": float(f["stamp"]),
-                        "height": H,
-                        "width": W,
-                        "masks": m,
-                        "prompt_idx": np.array([t[0] for t in keep], np.int32),
-                        "scores": np.array([score_np[b, p, i] for p, i in keep], np.float32),
-                        "boxes": bx,
-                    }
-                )
-                entry = {"name": str(f["name"]), "stamp": float(f["stamp"]), "height": maps.shape[2], "width": maps.shape[3], "maps": maps[b]}
+                Kg = None
                 K = f.get("intrinsics")
                 if K is not None:
-                    entry["K"] = grid_intrinsics(np.asarray(K, np.float64).reshape(3, 3), lb, (r0, c0))
+                    Kg = grid_intrinsics(np.asarray(K, np.float64).reshape(3, 3), lb, (r0, c0))
                 elif not self._warned_k:
-                    _log("WARN camera frames carry no intrinsics: soft_maps are sent without K")
+                    _log("WARN camera frames carry no intrinsics: soft_maps / mask_bits are sent without K")
                     self._warned_k = True
-                if f.get("extrinsics") is not None:
-                    entry["extrinsics"] = np.asarray(f["extrinsics"], np.float64)
-                cams_soft.append(entry)
+                if want_masks:
+                    keep = [(pi, i) for pi in inst_idx for i in select(box_np[b, pi], score_np[b, pi], conf[pi], self.iou)]
+                    keep.sort(key=lambda t: -score_np[b, t[0], t[1]])
+                    n = len(keep)
+                    if n:
+                        pi_t = torch.as_tensor([t[0] for t in keep], device=box.device)
+                        i_t = torch.as_tensor([t[1] for t in keep], device=box.device)
+                        m = full_res_masks(coef[b][pi_t, i_t], box[b][pi_t, i_t], proto[b], (H, W), lb, STRIDE)
+                        m = m.to(torch.uint8).cpu().numpy()
+                    else:
+                        m = np.zeros((0, H, W), np.uint8)
+                    bx = np.array([box_np[b, p, i] for p, i in keep], np.float32).reshape(n, 4)
+                    bx = (bx - np.array([left, top, left, top], np.float32)) / s
+                    bx = np.clip(bx, 0, [W, H, W, H]).astype(np.float32)
+                    cams_masks.append(
+                        {
+                            "name": str(f["name"]),
+                            "stamp": float(f["stamp"]),
+                            "height": H,
+                            "width": W,
+                            "masks": m,
+                            "prompt_idx": np.array([t[0] for t in keep], np.int32),
+                            "scores": np.array([score_np[b, p, i] for p, i in keep], np.float32),
+                            "boxes": bx,
+                        }
+                    )
+                if want_soft:
+                    entry = {"name": str(f["name"]), "stamp": float(f["stamp"]), "height": maps.shape[2], "width": maps.shape[3], "maps": maps[b]}
+                    if Kg is not None:
+                        entry["K"] = Kg
+                    if f.get("extrinsics") is not None:
+                        entry["extrinsics"] = np.asarray(f["extrinsics"], np.float64)
+                    cams_soft.append(entry)
+                if want_bits:
+                    kb = [(pi, i) for pi in range(n_bits) for i in select(box_np[b, pi], score_np[b, pi], conf[pi], self.iou)]
+                    bits = grid_bits(kb, box[b], coef[b], proto[b], (r0, r1, c0, c1)).cpu().numpy().view(np.uint64)
+                    entry = {"name": str(f["name"]), "stamp": float(f["stamp"]), "height": bits.shape[0], "width": bits.shape[1],
+                             "bits": bits, "n_instances": len(kb)}
+                    if Kg is not None:
+                        entry["K"] = Kg
+                    cams_bits.append(entry)
             t_mask = time.perf_counter()
 
         stamp = float(frames[0]["stamp"])
         meta = {k: src_meta[k] for k in ("t_src_perf", "stamp_sec", "stamp_nanosec", "frame_ids", "n_cams") if k in src_meta}
         meta.update({"stamp": stamp, "prompt_version": int(snap.version), "n_cams": len(frames)})
-        msg_masks = encode_seg_masks(stamp=stamp, prompts=list(snap.prompts), prompt_version=snap.version, cameras=cams_masks)
-        msg_soft = encode_soft_maps(
-            stamp=stamp, channels=[snap.prompts[i] for i in soft_idx], prompt_version=snap.version, cameras=cams_soft
-        )
+        msgs = {}
+        if want_masks:
+            msgs["masks"] = encode_seg_masks(stamp=stamp, prompts=list(snap.prompts), prompt_version=snap.version, cameras=cams_masks)
+        if want_soft:
+            msgs["soft_maps"] = encode_soft_maps(
+                stamp=stamp, channels=[snap.prompts[i] for i in soft_idx], prompt_version=snap.version, cameras=cams_soft
+            )
+        if want_bits:
+            msgs["mask_bits"] = encode_mask_bits(
+                stamp=stamp, channels=list(snap.prompts[:n_bits]), prompt_version=snap.version, cameras=cams_bits
+            )
         t_pub = time.perf_counter()  # right before the first publish (messages already encoded)
         meta.update(
             {
@@ -241,12 +330,13 @@ class YoloeNode:
                 "d2h_ms": (t_d2h - t_dec) * 1000,
                 "instance_ms": (t_mask - t_d2h) * 1000,
                 "encode_ms": (t_pub - t_mask) * 1000,
-                "n_instances": int(sum(len(c["scores"]) for c in cams_masks)),
+                "n_instances": int(sum(len(c["scores"]) for c in cams_masks)) if want_masks
+                else int(sum(c["n_instances"] for c in cams_bits)),
                 "node_ms": (t_pub - t_recv) * 1000,
             }
         )
-        self.dora.send_output("masks", msg_masks, meta)
-        self.dora.send_output("soft_maps", msg_soft, meta)
+        for name, msg in msgs.items():
+            self.dora.send_output(name, msg, meta)
 
     # --------------------------------------------------------------- inputs
     def _on_camera_frame(self, input_id: str, event) -> None:

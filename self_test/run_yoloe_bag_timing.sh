@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # In-node latency of dora_yoloe on the rosbag (3 cameras, 10 Hz): node_ms = batch received -> right before the first publish. Run inside the container.
-#   self_test/run_yoloe_bag_timing.sh NAME [KEY=VALUE ...]   keys: SOURCE_PY STEM K WEIGHTS MAX_FRAMES (600) HZ (10) INST_CONF (0.25) PROMPTS_JSON OUT_ROOT BAG  DRY_RUN=1
+#   self_test/run_yoloe_bag_timing.sh NAME [KEY=VALUE ...]   keys: SOURCE_PY STEM K WEIGHTS MAX_FRAMES (600) HZ (10) INST_CONF (0.25) PROMPTS_JSON OUT_ROOT BAG
+#     OUTPUTS (comma list, default masks,soft_maps; mask_bits alone times the mask-bits path)  DRY_RUN=1
 set -euo pipefail
 NAME=${1:?usage: run_yoloe_bag_timing.sh NAME [KEY=VALUE ...]}; shift
 for kv in "$@"; do export "$kv"; done
@@ -21,9 +22,14 @@ d = f"/root/colcon_ws/src/perception_models/data/bench26n/{e['STEM']}"
 cfg = dict(prompts=prompts, soft_k=int(e["K"]), yoloe_weights=f"{e['RLG']}/data/weights/{e['WEIGHTS']}", yoloe_trt_encoder=d + "_b3_encoder_fp16.engine",
            yoloe_soft_decoder=d + f"_b3_decoder_k{e['K']}_fp16.engine", inst_conf=float(e["INST_CONF"]), bag_path=e["BAG"],
            bag_color_topics=[f"/camera_{c}/color/image_raw" for c in ("front", "left", "right")], bag_loop=False, input_hz=float(e["HZ"]),
-           bag_max_frames=int(e["MAX_FRAMES"]), sink_warmup=50, out_dir=e["OUT"])
+           bag_max_frames=int(e["MAX_FRAMES"]), sink_warmup=50, out_dir=e["OUT"],
+           outputs=e.get("OUTPUTS", "masks,soft_maps").split(","))
 out = pathlib.Path(e["OUT"]); (out / "config.json").write_text(json.dumps(cfg, indent=1))
 t = pathlib.Path(e["REPO"], "self_test", "yoloe_bag_dataflow.yml").read_text()
+if "masks" not in cfg["outputs"]:  # time the first output that is sent
+    first = cfg["outputs"][0]
+    t = t.replace("      - masks\n      - soft_maps\n", "".join(f"      - {o}\n" for o in cfg["outputs"]))
+    t = t.replace("      masks:\n        source: yoloe/masks", f"      {first}:\n        source: yoloe/{first}")
 for k, v in {"__SOURCE_PY__": e["SOURCE_PY"], "__YOLOE_PY__": e["REPO"] + "/scripts/dora_yoloe", "__SINK_PY__": e["REPO"] + "/self_test/yoloe_timing_sink.py"}.items():
     t = t.replace(k, v)
 (out / "dataflow.yml").write_text(t)
