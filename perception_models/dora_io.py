@@ -251,7 +251,12 @@ def encode_mask_bits(
         cameras: one dict per camera::
 
             {"name": str, "stamp": float, "height": int, "width": int,
-             "bits": uint64 [H,W], "K": float64 [3,3] intrinsics of the H x W grid}
+             "bits": uint64 [H,W], "K": float64 [3,3] intrinsics of the H x W grid,
+             optional (YOLOE ``instance_word_prompts``):
+             "inst": uint64 [H,W] instance word, 4 slots of 16 bits (slot s = bits 16s..16s+15), best score first;
+                     a slot is (prompt_idx << 10) | id, 0 = empty; prompt_idx is the bit in "bits",
+             "instances": {"id": int32 [M] (1..1023, per camera frame), "prompt_idx": int32 [M],
+                           "score": float32 [M], "box": float32 [M,4] xyxy on the H x W grid}}
     """
     if len(channels) > 64:
         raise ValueError(f"mask_bits holds at most 64 channels, got {len(channels)}")

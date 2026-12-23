@@ -27,10 +27,13 @@ Outputs:
 * ``mask_bits``: ``mask_bits`` message (``dora_io.encode_mask_bits``), the instance masks of the first 64
   prompts on the soft-map grid, one uint64 per pixel (bit c = prompt c). Same instance rule as ``masks``
   (score >= ``inst_conf``, box NMS ``inst_iou``, mask logit > 0 inside the box), same grid and ``K`` as
-  ``soft_maps``. Sent only when listed in ``outputs``.
+  ``soft_maps``. Sent only when listed in ``outputs``. With config ``instance_word_prompts`` (a list of prompts, e.g.
+  ``[person, bicycle, car, truck]``) each camera also carries ``inst``, uint64 ``[H,W]``: the instance word (see
+  :func:`grid_instances`; 4 slots of ``(prompt << 10) | id``, best score first), and ``instances`` (``id``,
+  ``prompt_idx``, ``score``, ``box`` xyxy on the grid). Ids are per camera frame, not tracks.
 
 Config keys: ``prompts, soft_k, yoloe_weights, yoloe_soft_decoder, yoloe_trt_encoder, yoloe_batch_n,
-camera_inputs, soft_channels, instance_prompts, inst_conf, inst_conf_by_prompt, inst_iou, outputs`` (default
+camera_inputs, soft_channels, instance_prompts, inst_conf, inst_conf_by_prompt, inst_iou, instance_word_prompts, outputs`` (default
 ``["masks", "soft_maps"]``; any of ``masks, soft_maps, mask_bits``; outputs not listed are neither computed nor sent).
 
 ``inst_conf_by_prompt``: per-prompt instance score thresholds (for ``masks`` and ``mask_bits``), a mapping
@@ -90,15 +93,10 @@ def grid_intrinsics(K: np.ndarray, lb: tuple[float, int, int], crop: tuple[int, 
 MAX_BITS = 64  # mask_bits: one uint64 per pixel
 
 
-def grid_bits(keep, box, coef, proto, crop) -> torch.Tensor:
-    """Instance masks on the decoder grid as bits. ``keep`` = [(prompt_idx, anchor_idx)] with prompt_idx < 64,
-    ``box`` [k,n,4] (letterbox px, xyxy), ``coef`` [k,n,32], ``proto`` [32,h,w] of one image, ``crop`` = (r0, r1, c0, c1)
-    -> int64 [r1-r0, c1-c0], bit p set where a kept instance of prompt p covers the cell (mask logit > 0 and the cell
-    centre inside the box, as SoftDecoder). Bit 63 makes the value negative as int64; read it as uint64."""
-    r0, r1, c0, c1 = crop
+def _grid_masks(keep, box, coef, proto) -> torch.Tensor:
+    """Masks of the kept instances on the decoder grid: ``keep`` = [(prompt_idx, anchor_idx)] -> bool [M, ph, pw]
+    (mask logit > 0 and the cell centre inside the box, as SoftDecoder)."""
     ph, pw = proto.shape[1:]
-    if not keep:
-        return torch.zeros((r1 - r0, c1 - c0), dtype=torch.int64, device=proto.device)
     pi = torch.as_tensor([p for p, _ in keep], device=proto.device)
     ii = torch.as_tensor([i for _, i in keep], device=proto.device)
     logit = torch.einsum("mc,chw->mhw", coef[pi, ii].float(), proto.float())
@@ -107,13 +105,48 @@ def grid_bits(keep, box, coef, proto, crop) -> torch.Tensor:
     xs = (torch.arange(pw, device=proto.device, dtype=torch.float32) + 0.5) * STRIDE
     inside = (ys[None, :, None] >= b[:, 1, None, None]) & (ys[None, :, None] < b[:, 3, None, None]) \
         & (xs[None, None, :] >= b[:, 0, None, None]) & (xs[None, None, :] < b[:, 2, None, None])
-    m = ((logit > 0) & inside).int()
+    return (logit > 0) & inside
+
+
+def grid_bits(keep, box, coef, proto, crop, masks=None) -> torch.Tensor:
+    """Instance masks on the decoder grid as bits. ``keep`` = [(prompt_idx, anchor_idx)] with prompt_idx < 64,
+    ``box`` [k,n,4] (letterbox px, xyxy), ``coef`` [k,n,32], ``proto`` [32,h,w] of one image, ``crop`` = (r0, r1, c0, c1)
+    -> int64 [r1-r0, c1-c0], bit p set where a kept instance of prompt p covers the cell (mask logit > 0 and the cell
+    centre inside the box, as SoftDecoder). Bit 63 makes the value negative as int64; read it as uint64.
+    ``masks``: the ``_grid_masks`` of ``keep`` when the caller already has them."""
+    r0, r1, c0, c1 = crop
+    ph, pw = proto.shape[1:]
+    if not keep:
+        return torch.zeros((r1 - r0, c1 - c0), dtype=torch.int64, device=proto.device)
+    pi = torch.as_tensor([p for p, _ in keep], device=proto.device)
+    m = (_grid_masks(keep, box, coef, proto) if masks is None else masks).int()
     per_prompt = torch.zeros((MAX_BITS, ph, pw), dtype=torch.int32, device=proto.device).index_add_(0, pi, m) > 0
     # distinct powers of two: the sum is the OR (bit 63 = -2**63 in int64, no overflow)
     weights = torch.bitwise_left_shift(torch.ones(MAX_BITS, dtype=torch.int64, device=proto.device),
                                        torch.arange(MAX_BITS, device=proto.device))
     bits = (per_prompt.long() * weights[:, None, None]).sum(0)
     return bits[r0:r1, c0:c1]
+
+
+INST_SLOTS, INST_ID_BITS, INST_MAX_ID = 4, 10, 1023  # instance word: 4 x 16-bit slots = (prompt << 10) | id
+
+
+def grid_instances(masks, prompts, crop) -> np.ndarray:
+    """Instance word of ``mask_bits`` (the second 64 bits of a pixel). ``masks`` bool [M,ph,pw] of the instances that
+    get an id, sorted best score first; ``prompts`` [M] their prompt indices (< 64). Instance m gets id m+1 (ids
+    <= 1023, so M <= 1023). A pixel lists up to 4 covering instances, best score first: slot s = bits 16s..16s+15 =
+    (prompt << 10) | id; 0 = empty. -> uint64 [r1-r0, c1-c0]."""
+    r0, r1, c0, c1 = crop
+    M = masks.shape[0]
+    if M == 0:
+        return np.zeros((r1 - r0, c1 - c0), np.uint64)
+    m = masks[:, r0:r1, c0:c1].int()
+    rank = torch.cumsum(m, 0) * m  # 1-based rank of the instance among those covering the pixel, 0 = not covering
+    code = (torch.as_tensor(prompts, device=m.device, dtype=torch.int32) << INST_ID_BITS) \
+        | torch.arange(1, M + 1, device=m.device, dtype=torch.int32)
+    slots = torch.stack([((rank == s + 1).int() * code[:, None, None]).sum(0) for s in range(INST_SLOTS)])  # [4,h,w]
+    sl = slots.cpu().numpy().astype(np.uint64)
+    return sl[0] | (sl[1] << np.uint64(16)) | (sl[2] << np.uint64(32)) | (sl[3] << np.uint64(48))
 
 
 def load_conf_by_prompt(v) -> dict[str, float]:
@@ -145,6 +178,9 @@ class YoloeNode:
         self.conf, self.iou = float(cfg.get("inst_conf", 0.25)), float(cfg.get("inst_iou", 0.7))
         self.conf_by = load_conf_by_prompt(cfg.get("inst_conf_by_prompt"))
         self.send = set(cfg.get("outputs") or ["masks", "soft_maps"])
+        # mask_bits instance word (second 64 bits per pixel): which prompts get instance ids; None = no word sent
+        ip = cfg.get("instance_word_prompts")
+        self.inst_prompts = None if ip is None else {str(p) for p in ip}
         bad = self.send - {"masks", "soft_maps", "mask_bits"}
         if bad:
             raise ValueError(f"unknown outputs {sorted(bad)}")
@@ -301,9 +337,24 @@ class YoloeNode:
                     cams_soft.append(entry)
                 if want_bits:
                     kb = [(pi, i) for pi in range(n_bits) for i in select(box_np[b, pi], score_np[b, pi], conf[pi], self.iou)]
-                    bits = grid_bits(kb, box[b], coef[b], proto[b], (r0, r1, c0, c1)).cpu().numpy().view(np.uint64)
+                    gm = _grid_masks(kb, box[b], coef[b], proto[b]) if kb else None
+                    bits = grid_bits(kb, box[b], coef[b], proto[b], (r0, r1, c0, c1), gm).cpu().numpy().view(np.uint64)
                     entry = {"name": str(f["name"]), "stamp": float(f["stamp"]), "height": bits.shape[0], "width": bits.shape[1],
                              "bits": bits, "n_instances": len(kb)}
+                    if self.inst_prompts is not None:
+                        # instance word: kept instances of the instance-word prompts, best score first, ids 1..
+                        sel = sorted((j for j, (pi, _) in enumerate(kb) if snap.prompts[pi] in self.inst_prompts),
+                                     key=lambda j: -score_np[b, kb[j][0], kb[j][1]])[:INST_MAX_ID]
+                        ip = np.array([kb[j][0] for j in sel], np.int32)
+                        entry["inst"] = grid_instances(gm[sel], ip, (r0, r1, c0, c1)) if sel else np.zeros_like(bits)
+                        ib = np.array([box_np[b, kb[j][0], kb[j][1]] for j in sel], np.float32).reshape(-1, 4)
+                        entry["instances"] = {
+                            "id": np.arange(1, len(sel) + 1, dtype=np.int32),
+                            "prompt_idx": ip,
+                            "score": np.array([score_np[b, kb[j][0], kb[j][1]] for j in sel], np.float32),
+                            # xyxy on the grid (same pixels as bits / K)
+                            "box": (ib / STRIDE - np.array([c0, r0, c0, r0], np.float32)).astype(np.float32),
+                        }
                     if Kg is not None:
                         entry["K"] = Kg
                     cams_bits.append(entry)
