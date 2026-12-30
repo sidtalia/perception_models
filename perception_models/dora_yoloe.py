@@ -169,7 +169,7 @@ def _log(msg: str) -> None:
 
 
 class YoloeNode:
-    def __init__(self, cfg: dict):
+    def __init__(self, cfg: dict, node: Node | None = None):
         if not torch.cuda.is_available():
             raise RuntimeError("CUDA unavailable; the YOLOE node needs a GPU")
         self.cfg = cfg
@@ -204,7 +204,7 @@ class YoloeNode:
         start = parse_prompts(list(cfg["prompts"]))
         self._select(start, cfg.get("soft_channels"), cfg.get("instance_prompts"))
         self.bank.set_blocking(start)
-        self.dora = Node()
+        self.dora = node or Node()
         self._warned_k = False
         _log(f"up: k={self.k} batch_n={self.batch_n} cameras={self.camera_inputs or 'auto (image*/cam_*)'}")
         if self.conf_by:
@@ -446,8 +446,8 @@ class YoloeNode:
             self.bank.close()
 
 
-def main():
-    YoloeNode(load_seg_config()).run()
+def main(node: Node | None = None):
+    YoloeNode(load_seg_config(), node).run()
 
 
 if __name__ == "__main__":
