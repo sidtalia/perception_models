@@ -9,7 +9,8 @@ Inputs:
 * camera inputs listed in ``camera_inputs`` (default: every input whose id starts with ``image`` or
   ``cam_``): self-describing ``camera_frame`` messages. Latest-frame sync: the node runs when the
   leader (first camera) delivers a frame and every camera has one. The engines have a fixed batch
-  (``yoloe_batch_n``, default 3), so the number of cameras must match.
+  (``yoloe_batch_n``, default 3), so the number of cameras must match. A camera that gives no images sends blank
+  frames with ``valid`` false: they fill the batch, give no objects, and the flag goes out with that camera's result.
 * ``rgb``: packed multi-camera batch from ``dora_rgb_source`` (bags, isolation). No intrinsics, so
   the soft maps then carry no ``K``.
 * ``prompt``: prompt update, applied at run time without a restart (see :class:`PromptBank`). A plain
@@ -298,6 +299,8 @@ class YoloeNode:
                 sidx = torch.as_tensor(soft_idx, device=soft.device)
                 maps = soft[:, sidx][:, :, r0:r1, c0:c1].half().cpu().numpy()  # [B,C,h,w]
             box_np, score_np = box.cpu().numpy(), score.cpu().numpy()
+            valid = [bool(f.get("valid", True)) for f in frames]
+            score_np[[b for b, ok in enumerate(valid) if not ok]] = -1.0  # a blank image has no objects
             t_d2h = time.perf_counter()
 
             n_bits = min(MAX_BITS, len(snap.prompts))
@@ -329,6 +332,7 @@ class YoloeNode:
                         {
                             "name": str(f["name"]),
                             "stamp": float(f["stamp"]),
+                            "valid": valid[b],
                             "height": H,
                             "width": W,
                             "masks": m,
@@ -338,7 +342,7 @@ class YoloeNode:
                         }
                     )
                 if want_soft:
-                    entry = {"name": str(f["name"]), "stamp": float(f["stamp"]), "height": maps.shape[2], "width": maps.shape[3], "maps": maps[b]}
+                    entry = {"name": str(f["name"]), "stamp": float(f["stamp"]), "valid": valid[b], "height": maps.shape[2], "width": maps.shape[3], "maps": maps[b]}
                     if Kg is not None:
                         entry["K"] = Kg
                     if f.get("extrinsics") is not None:
@@ -348,7 +352,7 @@ class YoloeNode:
                     kb = [(pi, i) for pi in range(n_bits) for i in select(box_np[b, pi], score_np[b, pi], conf[pi], self.iou)]
                     gm = _grid_masks(kb, box[b], coef[b], proto[b]) if kb else None
                     bits = grid_bits(kb, box[b], coef[b], proto[b], (r0, r1, c0, c1), gm).cpu().numpy().view(np.uint64)
-                    entry = {"name": str(f["name"]), "stamp": float(f["stamp"]), "height": bits.shape[0], "width": bits.shape[1],
+                    entry = {"name": str(f["name"]), "stamp": float(f["stamp"]), "valid": valid[b], "height": bits.shape[0], "width": bits.shape[1],
                              "bits": bits, "n_instances": len(kb)}
                     if self.inst_prompts is not None:
                         # instance word: kept instances of the instance-word prompts, best score first, ids 1..

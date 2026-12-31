@@ -14,6 +14,8 @@ two implementations byte-compatible.
 Camera frames (``_type == "camera_frame"``) carry at least ``name``, ``rgb``
 (HxWx3 uint8) and ``stamp`` (float seconds); optionally ``depth`` (HxW float32 m),
 ``intrinsics`` (3x3) and ``extrinsics`` (camera pose in world, [x,y,z,qw,qx,qy,qz]).
+``valid`` false: the camera gives no images and this one is blank. Every node passes the flag
+on and uses nothing else of that camera. Missing = valid.
 """
 
 from __future__ import annotations
@@ -307,7 +309,7 @@ def encode_mask_bits(
         prompt_version: increments on every prompt update.
         cameras: one dict per camera::
 
-            {"name": str, "stamp": float, "height": int, "width": int,
+            {"name": str, "stamp": float, "valid": bool, "height": int, "width": int,
              "bits": uint64 [H,W], "K": float64 [3,3] intrinsics of the H x W grid,
              optional (YOLOE ``instance_word_prompts``):
              "inst": uint64 [H,W] instance word, 4 slots of 16 bits (slot s = bits 16s..16s+15), best score first;
