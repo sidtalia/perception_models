@@ -1,44 +1,13 @@
 #!/usr/bin/env bash
-# Install runtime deps for perception_models (Dora CLIPSeg / NanoSAM / YOLO-World).
-# Skips mesh-ICP, FoundationStereo, spencer_port — those are out of scope here.
+# Python packages of the YOLOE node and of its engine build. torch and TensorRT come with the Jetson's image.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-WS_SRC="$(cd "${ROOT}/.." && pwd)"
-NANOSAM_SRC="${NANOSAM_SRC:-${WS_SRC}/nanosam-src}"
 
-echo "[perception_models] install_deps from ${ROOT}"
-
-python3 -m pip install --upgrade pip
-# Dora node API + CLI (provides `dora` binary)
+# dora: one version for Python and C++ (hound_core/scripts/build_hound_stack.sh builds the C++ library of 0.5.0).
 # pyarrow 20+ wheels require NumPy 2; this image's cv_bridge is built against NumPy 1.26.
-python3 -m pip install 'dora-rs-cli>=0.3.0' 'dora-rs>=0.3.0' 'pyarrow==19.0.1'
+python3 -m pip install 'dora-rs-cli==0.5.0' 'dora-rs==0.5.0' 'pyarrow==19.0.1' ultralytics onnx onnxconverter-common
 
-# Model stacks (torch / CUDA usually preinstalled on Jetson images)
-python3 -m pip install 'transformers>=4.36' ultralytics
-
-if [[ -d "${NANOSAM_SRC}" ]]; then
-  echo "[perception_models] pip install -e ${NANOSAM_SRC}"
-  python3 -m pip install -e "${NANOSAM_SRC}"
-else
-  echo "[perception_models] WARNING: nanosam-src not at ${NANOSAM_SRC}"
-  echo "  Clone https://github.com/NVIDIA-AI-IOT/nanosam and set NANOSAM_SRC=..."
-fi
-
-# TensorRT Python + torch2trt are environment-specific on Jetson; do not force pip.
-if python3 -c "import tensorrt" 2>/dev/null; then
-  echo "[perception_models] tensorrt: OK"
-else
-  echo "[perception_models] NOTE: import tensorrt failed — install Jetson TensorRT packages for TRT engines"
-fi
-if python3 -c "import torch2trt" 2>/dev/null; then
-  echo "[perception_models] torch2trt: OK"
-else
-  echo "[perception_models] NOTE: torch2trt not importable — needed only for some TRT conversion paths"
-fi
-
-echo "[perception_models] editable package"
-python3 -m pip install -e "${ROOT}" || true
-
-echo "[perception_models] done. Rebuild engines on this device:"
-echo "  bash ${ROOT}/scripts/build_all_engines.sh"
+python3 -c "import tensorrt, torch; assert torch.cuda.is_available()" ||
+  { echo "[perception_models] ERROR: YOLOE needs torch with CUDA and Jetson's TensorRT package"; exit 1; }
+echo "[perception_models] done. Engines: bash ${ROOT}/scripts/build_yoloe_soft_engines.sh yoloe-26l-seg.pt"

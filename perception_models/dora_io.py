@@ -18,6 +18,9 @@ Camera frames (``_type == "camera_frame"``) carry at least ``name``, ``rgb``
 
 from __future__ import annotations
 
+import json
+import os
+import sys
 import time
 from collections import deque
 from collections.abc import Mapping
@@ -28,6 +31,28 @@ import pyarrow as pa
 
 CODEC_VERSION = 1
 _ND = "__nd__"
+
+
+def load_seg_config(path: str | None = None) -> dict[str, Any]:
+    """Load a node's config (JSON or YAML).
+
+    Resolution order: ``path`` argument, ``--config <file>`` on the command line,
+    then the ``SEG_CONFIG`` / ``HOUND_SEG_CONFIG`` environment variables.
+    """
+    cfg_path = path
+    if not cfg_path and "--config" in sys.argv:
+        i = sys.argv.index("--config")
+        if i + 1 < len(sys.argv):
+            cfg_path = sys.argv[i + 1]
+    cfg_path = cfg_path or os.environ.get("SEG_CONFIG") or os.environ.get("HOUND_SEG_CONFIG", "")
+    if not cfg_path:
+        raise RuntimeError("no segmentation config: pass --config <file> or set SEG_CONFIG")
+    with open(cfg_path, "r", encoding="utf-8") as f:
+        if cfg_path.endswith((".yaml", ".yml")):
+            import yaml
+
+            return dict(yaml.safe_load(f) or {})
+        return json.load(f)
 
 
 class WireError(ValueError):

@@ -5,8 +5,6 @@ One vision encode, then batched FiLM decoder across all prompts.
 
 from __future__ import annotations
 
-import json
-import os
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -15,6 +13,9 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from transformers import CLIPSegProcessor, CLIPSegForImageSegmentation
+
+from perception_models.dora_io import load_seg_config  # noqa: F401  the CLIPSeg nodes import it from here
+
 
 class _nullctx:
     def __enter__(self):
@@ -26,30 +27,6 @@ class _nullctx:
 
 CLIP_MEAN = (0.48145466, 0.4578275, 0.40821073)
 CLIP_STD = (0.26862954, 0.26130258, 0.27577711)
-
-
-def load_seg_config(path: str | None = None) -> dict[str, Any]:
-    """Load the segmentation config (JSON or YAML).
-
-    Resolution order: ``path`` argument, ``--config <file>`` on the command line,
-    then the ``SEG_CONFIG`` / ``HOUND_SEG_CONFIG`` environment variables.
-    """
-    import sys
-
-    cfg_path = path
-    if not cfg_path and "--config" in sys.argv:
-        i = sys.argv.index("--config")
-        if i + 1 < len(sys.argv):
-            cfg_path = sys.argv[i + 1]
-    cfg_path = cfg_path or os.environ.get("SEG_CONFIG") or os.environ.get("HOUND_SEG_CONFIG", "")
-    if not cfg_path:
-        raise RuntimeError("no segmentation config: pass --config <file> or set SEG_CONFIG")
-    with open(cfg_path, "r", encoding="utf-8") as f:
-        if cfg_path.endswith((".yaml", ".yml")):
-            import yaml
-
-            return dict(yaml.safe_load(f) or {})
-        return json.load(f)
 
 
 @dataclass

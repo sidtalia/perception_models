@@ -54,7 +54,6 @@ import torch
 
 from dora import Node
 
-from perception_models.clipseg.shared import load_seg_config
 from perception_models.dora_io import (
     Health,
     LatestFrameSync,
@@ -67,6 +66,7 @@ from perception_models.dora_io import (
     is_camera_input,
     is_message,
     join_stamp,
+    load_seg_config,
     parse_prompts,
 )
 from perception_models.multicam_rgb_batch import unpack_rgb_batch

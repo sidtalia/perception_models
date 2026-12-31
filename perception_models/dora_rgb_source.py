@@ -13,7 +13,7 @@ import numpy as np
 
 from dora import Node
 
-from perception_models.clipseg.shared import load_seg_config
+from perception_models.dora_io import load_seg_config
 from perception_models.multicam_rgb_batch import pack_rgb_batch
 
 
