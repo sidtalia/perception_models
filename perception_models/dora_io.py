@@ -18,6 +18,8 @@ Camera frames (``_type == "camera_frame"``) carry at least ``name``, ``rgb``
 
 from __future__ import annotations
 
+import time
+from collections import deque
 from collections.abc import Mapping
 from typing import Any
 
@@ -88,6 +90,36 @@ def decode(value: Any) -> tuple[str, Any]:
     if row.get("_v") != CODEC_VERSION:
         raise WireError(f"unsupported codec version {row.get('_v')!r}")
     return str(row["_type"]), _from_tree(row["body"])
+
+
+class Health:
+    """The health message of a node, twice a second on its output ``health``: p50 and p95 (ms) of the last 500 runs of its parts.
+
+    Same format as the C++ nodes (``timings.hpp`` in composite_sensing): the value of ``time <part>`` is ``p50 1.23 p95 4.56 n 789``.
+    """
+
+    def __init__(self, node: Any, name: str):
+        self.node, self.name = node, name
+        self._parts: dict[str, list] = {}  # part: [runs, the last times]
+        self._next = 0.0
+
+    def add(self, part: str, ms: float) -> None:
+        p = self._parts.setdefault(part, [0, deque(maxlen=500)])
+        p[0] += 1
+        p[1].append(ms)
+
+    def send(self) -> None:
+        """Call it with every event."""
+        now = time.monotonic()
+        if now < self._next:
+            return
+        self._next = now + 0.5
+        values = []
+        for part, (n, ms) in sorted(self._parts.items()):
+            p50, p95 = np.percentile(ms, (50, 95))
+            values.append({"key": f"time {part}", "value": f"p50 {p50:.3f} p95 {p95:.3f} n {n}"})
+        self.node.send_output("health", encode("diagnostics", {
+            "stamp_ns": time.time_ns(), "status": [{"name": self.name, "level": 0, "message": "ok", "values": values}]}))
 
 
 # --------------------------------------------------------------------------- #

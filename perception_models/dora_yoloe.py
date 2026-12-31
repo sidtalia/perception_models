@@ -24,6 +24,8 @@ Outputs:
 * ``soft_maps``: ``soft_maps`` message (``dora_io.encode_soft_maps``), float16 ``[C,H,W]`` per camera at
   the decoder grid (stride 4, letterbox padding cut off), each camera with its own grid intrinsics ``K``.
 
+* ``health``: ``diagnostics`` message, p50 and p95 of the steps (``dora_io.Health``).
+
 * ``mask_bits``: ``mask_bits`` message (``dora_io.encode_mask_bits``), the instance masks of the first 64
   prompts on the soft-map grid, one uint64 per pixel (bit c = prompt c). Same instance rule as ``masks``
   (score >= ``inst_conf``, box NMS ``inst_iou``, mask logit > 0 inside the box), same grid and ``K`` as
@@ -54,6 +56,7 @@ from dora import Node
 
 from perception_models.clipseg.shared import load_seg_config
 from perception_models.dora_io import (
+    Health,
     LatestFrameSync,
     WireError,
     decode,
@@ -205,6 +208,7 @@ class YoloeNode:
         self._select(start, cfg.get("soft_channels"), cfg.get("instance_prompts"))
         self.bank.set_blocking(start)
         self.dora = node or Node()
+        self.health = Health(self.dora, "yoloe")
         self._warned_k = False
         _log(f"up: k={self.k} batch_n={self.batch_n} cameras={self.camera_inputs or 'auto (image*/cam_*)'}")
         if self.conf_by:
@@ -274,9 +278,14 @@ class YoloeNode:
 
         with torch.inference_mode():
             u8 = torch.from_numpy(np.stack([f["rgb"] for f in frames])).cuda()
+            gpu = [torch.cuda.Event(enable_timing=True) for _ in range(4)]  # GPU times, without waiting between the steps
+            gpu[0].record()
             x, lb = letterbox_gpu(u8)
+            gpu[1].record()
             feats = self.enc(x)
+            gpu[2].record()
             soft, _conf, box, score, coef, proto = self.dec(*feats, snap.cond)
+            gpu[3].record()
             s, top, left = lb
             nh, nw = int(round(H * s)), int(round(W * s))
             r0, r1 = top // STRIDE, -(-(top + nh) // STRIDE)
@@ -388,6 +397,11 @@ class YoloeNode:
         )
         for name, msg in msgs.items():
             self.dora.send_output(name, msg, meta)
+        for i, part in enumerate(("resize", "encoder", "decoder")):
+            self.health.add(part, gpu[i].elapsed_time(gpu[i + 1]))
+        self.health.add("pick the objects", meta["d2h_ms"] + meta["instance_ms"])
+        self.health.add("all of it", (time.perf_counter() - t_recv) * 1000)
+        self.health.send()
 
     # --------------------------------------------------------------- inputs
     def _on_camera_frame(self, input_id: str, event) -> None:

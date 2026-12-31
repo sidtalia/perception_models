@@ -7,6 +7,7 @@ import pyarrow as pa
 import pytest
 
 from perception_models.dora_io import (
+    Health,
     LatestFrameSync,
     WireError,
     decode,
@@ -112,6 +113,23 @@ def test_is_camera_input():
     assert is_camera_input("image_left", [])
     assert not is_camera_input("prompt", [])
     assert is_camera_input("scene", ["scene"]) and not is_camera_input("cam_x", ["scene"])
+
+
+def test_health_keeps_the_last_500_runs_and_sends_twice_a_second():
+    class Node:
+        sent = []
+
+        def send_output(self, name, value):
+            self.sent.append((name, decode(value)))
+
+    h = Health(Node(), "node")
+    for ms in [1000.0] * 100 + list(range(500)):
+        h.add("part", ms)
+    h.send()
+    h.send()
+    (name, (kind, body)), = Node.sent
+    assert (name, kind) == ("health", "diagnostics") and body["status"][0]["name"] == "node"
+    assert body["status"][0]["values"] == [{"key": "time part", "value": "p50 249.500 p95 474.050 n 600"}]
 
 
 @pytest.mark.parametrize("k", [0, 3])
