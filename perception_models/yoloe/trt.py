@@ -6,7 +6,7 @@
   out = dec(feats, pe)           # pe [1,N,512]                          -> ((pred, proto), None)
   shared.postprocess(predictor, out, img, orig_bgr)
 
-Engines are built by scripts/build_yoloe_engines.sh. Batch is 1. Prompts N: engine profile range (1..32 by default).
+Engines are built by scripts/build_yoloe_soft_engines.sh. Batch is 1. Prompts N: engine profile range (1..32 by default).
 """
 
 from __future__ import annotations
