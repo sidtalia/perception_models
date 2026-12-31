@@ -10,8 +10,7 @@
 #                   L4T R39.2 SBSA stack), DLA is skipped automatically.
 #   DLA_CORE=0|1    Which DLA core (Orin has 0 and 1). Default 0.
 #   USE_DLA_DYNAMIC=1|0
-#                   Also pass DLA flags for engines with dynamic shapes
-#                   (NanoSAM batch profiles). Default 1. Set 0 if trtexec
+#                   Also pass DLA flags for engines with dynamic shapes. Default 1. Set 0 if trtexec
 #                   rejects DLA+dynamic on your JetPack.
 #
 # Populates:

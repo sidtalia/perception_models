@@ -1,7 +1,7 @@
 """YOLOE split for Dora: image encoder (backbone+neck) | text embeddings (once) | head decoder.
 
 YOLOE text enters only at the very end of the head (per-anchor dot product with the 512-d text embedding),
-so backbone+neck can run without any text. Same idea as CLIPSeg vision tower | FiLM decoder.
+so backbone+neck can run without any text.
 
   encoder  image [B,3,H,W] float 0..1  ->  3 feature maps (strides 8/16/32)
   pe       get_text_pe(prompts) once   ->  [1,N,512]   (MobileCLIP + reprta; the text encoder can then be freed)
