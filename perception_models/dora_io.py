@@ -250,7 +250,7 @@ def encode_seg_masks(
             masks computed with a stale prompt set.
         cameras: one dict per camera::
 
-            {"name": str, "stamp": float, "height": int, "width": int,
+            {"name": str, "stamp": float, "valid": bool, "height": int, "width": int,
              "masks": uint8 [K,H,W] (0/1), "prompt_idx": int32 [K],
              "scores": float32 [K], "boxes": float32 [K,4] xyxy pixels}
 
@@ -281,7 +281,7 @@ def encode_soft_maps(
         prompt_version: increments on every prompt update.
         cameras: one dict per camera::
 
-            {"name": str, "stamp": float, "height": int, "width": int,
+            {"name": str, "stamp": float, "valid": bool, "height": int, "width": int,
              "maps": float16 [C,H,W] in 0..1, "K": float64 [3,3] intrinsics of the H x W grid,
              optional "extrinsics": [x,y,z,qw,qx,qy,qz] camera pose in world, as in camera_frame}
     """
@@ -322,30 +322,4 @@ def encode_mask_bits(
     return encode(
         "mask_bits",
         {"stamp": float(stamp), "channels": list(channels), "prompt_version": int(prompt_version), "cameras": cameras},
-    )
-
-
-def encode_detections(
-    *,
-    stamp: float,
-    prompts: list[str],
-    prompt_version: int,
-    cameras: list[dict[str, Any]],
-) -> pa.StructArray:
-    """Build the ``detections`` output message (open-vocabulary detector boxes).
-
-    Args:
-        stamp: stamp of the leader camera frame (seconds, as received). Consumers
-            pair detections with that exact frame.
-        prompts: class prompts the boxes were detected with; ``class_idx`` indexes it.
-        prompt_version: increments on every prompt update.
-        cameras: one dict per camera::
-
-            {"name": str, "stamp": float, "height": int, "width": int,
-             "boxes": float32 [K,4] xyxy pixels, "scores": float32 [K],
-             "class_idx": int32 [K]}
-    """
-    return encode(
-        "detections",
-        {"stamp": float(stamp), "prompts": list(prompts), "prompt_version": int(prompt_version), "cameras": cameras},
     )
